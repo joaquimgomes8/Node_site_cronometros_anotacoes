@@ -149,13 +149,17 @@ body {
 }
 .sidebar-body {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 8px;
     display: flex;
     flex-direction: column;
     gap: 6px;
+    scrollbar-color: var(--border) transparent;
+    scrollbar-width: thin;
 }
-.sidebar-body::-webkit-scrollbar { width: 4px; }
+.sidebar-body::-webkit-scrollbar { width: 8px; }
 .sidebar-body::-webkit-scrollbar-track { background: transparent; }
 .sidebar-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
@@ -171,6 +175,7 @@ body {
 
 /* ── CRONÔMETRO CARD ── */
 .cronometro {
+    flex: 0 0 auto;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
