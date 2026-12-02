@@ -156,10 +156,6 @@
     <script src="supabaseClient.js"></script>
 
     <script>
-        if (sessionStorage.getItem("workspace_auth") === "true") {
-            window.location.href = "index.html";
-        }
-
         const formCriarConta = document.getElementById("form-criar-conta");
         const btnCriarConta = document.getElementById("btn-criar-conta");
         const mensagem = document.getElementById("mensagem-conta");
@@ -195,26 +191,28 @@
             btnCriarConta.disabled = true;
             btnCriarConta.textContent = "Criando...";
 
-            const { data, error } = await sb.auth.signUp({
-                email: usuario,
-                password: senha,
-            });
+            try {
+                const { error } = await sb.auth.signUp({
+                    email: usuario,
+                    password: senha,
+                });
 
-            btnCriarConta.disabled = false;
-            btnCriarConta.textContent = "Criar conta";
+                if (error) {
+                    mensagem.className = "mensagem erro";
+                    mensagem.textContent = error.message;
+                    return;
+                }
 
-            if (error) {
+                mensagem.className = "mensagem sucesso";
+                mensagem.textContent = "Conta criada com sucesso! Confira seu e-mail e entre para continuar.";
+            } catch (error) {
+                console.error("Falha ao criar conta:", error);
                 mensagem.className = "mensagem erro";
-                mensagem.textContent = error.message;
-                return;
+                mensagem.textContent = "Nao foi possivel conectar. Tente novamente.";
+            } finally {
+                btnCriarConta.disabled = false;
+                btnCriarConta.textContent = "Criar conta";
             }
-
-            mensagem.className = "mensagem sucesso";
-            mensagem.textContent = "Conta criada com sucesso! Redirecionando...";
-
-            setTimeout(() => {
-                window.location.href = "login.html";
-            }, 1200);
         });
     </script>
 </body>

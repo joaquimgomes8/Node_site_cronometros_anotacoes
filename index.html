@@ -7,11 +7,6 @@
     <link rel="icon" type="image/x-icon" href="favicon.ico">
     <title>Workspace</title>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-    <script>
-        if (sessionStorage.getItem("workspace_auth") !== "true") {
-            window.location.href = "login.html";
-        }
-    </script>
 </head>
 
 <body>
@@ -21,30 +16,30 @@
             <div class="topbar-divider"></div>
             <span class="badge badge-blue" id="clock-mini">--:--:--</span>
         </div>
-        <div class="topbar-right">
+        <div class="topbar-right" inert>
             <button class="btn btn-ghost btn-icon" id="btn-exportar" title="Exportar backup TXT">
                 ↓ Exportar
             </button>
-            <button class="btn btn-ghost btn-icon" id="btn-zen" title="Modo Foco (esconde cronômetros)">
+            <button class="btn btn-ghost btn-icon" id="btn-zen" title="Modo Foco (esconde cronômetros)" aria-label="Alternar modo foco">
                 ⊡ Zen
             </button>
-            <button class="btn btn-ghost btn-icon" id="btn-tema" title="Alternar tema">
+            <button class="btn btn-ghost btn-icon" id="btn-tema" title="Alternar tema" aria-label="Alternar tema">
                 ◑
             </button>
-            <button class="btn btn-ghost btn-icon btn-danger" id="btn-sair" title="Encerrar sessão">
+            <button class="btn btn-ghost btn-icon btn-danger" id="btn-sair" title="Encerrar sessão" aria-label="Sair da conta">
                 Sair da conta
             </button>
         </div>
     </div>
 
-    <div class="workspace">
+    <div class="workspace" inert>
         <!-- SIDEBAR: Cronômetros -->
         <div class="sidebar">
             <div class="sidebar-header">
                 <span class="sidebar-title">Cronômetros</span>
                 <div class="sidebar-actions">
-                    <button class="btn btn-ghost btn-icon" onclick="adicionarCronometroNormal()" title="Adicionar cronômetro normal">+↑</button>
-                    <button class="btn btn-ghost btn-icon" onclick="adicionarCronometroRegressivo()" title="Adicionar cronômetro regressivo">+↓</button>
+                    <button class="btn btn-ghost btn-icon" onclick="adicionarCronometroNormal()" title="Adicionar cronômetro normal" aria-label="Adicionar cronômetro normal">+↑</button>
+                    <button class="btn btn-ghost btn-icon" onclick="adicionarCronometroRegressivo()" title="Adicionar cronômetro regressivo" aria-label="Adicionar cronômetro regressivo">+↓</button>
                 </div>
             </div>
             <div class="sidebar-limpar-wrap">
@@ -65,13 +60,12 @@
             </div>
             <div class="notes-body" id="notas-container"></div>
             <div class="notes-footer">
-                <p>Salvo automaticamente</p>
+                <p role="status" aria-live="polite">Aguardando autenticação...</p>
             </div>
         </div>
     </div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="supabaseClient.js"></script>
-<script src="script.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

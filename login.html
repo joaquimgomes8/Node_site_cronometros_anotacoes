@@ -148,10 +148,6 @@
     <script src="supabaseClient.js"></script>
 
     <script>
-        if (sessionStorage.getItem("workspace_auth") === "true") {
-            window.location.href = "index.html";
-        }
-
         const btnAcessar = document.getElementById("btn-acessar");
 
         document.getElementById("form-login").addEventListener("submit", async (event) => {
@@ -165,22 +161,25 @@
             btnAcessar.disabled = true;
             btnAcessar.textContent = "Entrando...";
 
-            const { data, error } = await sb.auth.signInWithPassword({
-                email: usuario,
-                password: senha,
-            });
+            try {
+                const { error } = await sb.auth.signInWithPassword({
+                    email: usuario,
+                    password: senha,
+                });
 
-            btnAcessar.disabled = false;
-            btnAcessar.textContent = "Acessar";
+                if (error) {
+                    erroLogin.textContent = "Usuario ou senha invalidos.";
+                    return;
+                }
 
-            if (error) {
-                erroLogin.textContent = "Usuario ou senha invalidos.";
-                return;
+                window.location.href = "index.html";
+            } catch (error) {
+                console.error("Falha ao entrar:", error);
+                erroLogin.textContent = "Nao foi possivel conectar. Tente novamente.";
+            } finally {
+                btnAcessar.disabled = false;
+                btnAcessar.textContent = "Acessar";
             }
-
-            sessionStorage.setItem("workspace_auth", "true");
-            sessionStorage.setItem("workspace_user", usuario);
-            window.location.href = "index.html";
         });
     </script>
 </body>

@@ -2,133 +2,218 @@
     NOTAS — versão com Supabase
 ══════════════════════════════════════ */
 const notasContainer = document.getElementById('notas-container');
+const statusNotas = document.querySelector('.notes-footer p');
 
 let usuarioAtual = null;
 let salvamentoPendente = null;
+let filaSalvamentos = Promise.resolve();
+let sincronizacaoDisponivel = false;
+let idsNotasRemotas = new Set();
+
+function definirStatusNotas(texto, estado = 'salvo') {
+  statusNotas.textContent = texto;
+  statusNotas.dataset.state = estado;
+}
+
+function chaveUsuario(nome) {
+  return `workspace:${usuarioAtual.id}:${nome}`;
+}
+
+function gerarId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (caractere) => {
+    const aleatorio = Math.floor(Math.random() * 16);
+    return (caractere === 'x' ? aleatorio : (aleatorio & 0x3) | 0x8).toString(16);
+  });
+}
+
+function lerArrayLocal(chave) {
+  try {
+    const dados = JSON.parse(localStorage.getItem(chave) || '[]');
+    return Array.isArray(dados) ? dados : [];
+  } catch (erro) {
+    console.error(`Falha ao ler ${chave} do armazenamento local:`, erro);
+    definirStatusNotas('Não foi possível ler os dados deste dispositivo.', 'erro');
+    return [];
+  }
+}
+
+function lerFlagLocal(chave) {
+  try {
+    return localStorage.getItem(chave) === 'true';
+  } catch (erro) {
+    console.error(`Falha ao ler o estado local ${chave}:`, erro);
+    return false;
+  }
+}
+
+function marcarNotasInicializadas() {
+  try {
+    localStorage.setItem(chaveUsuario('notas_inicializadas'), 'true');
+  } catch (erro) {
+    console.warn('Não foi possível registrar a inicialização das notas:', erro);
+  }
+}
 
 // ─── INIT: pega o usuário logado ───
 async function initUsuario() {
-  const { data: { user }, error } = await sb.auth.getUser();
-  if (error || !user) {
+  try {
+    const { data: { user }, error } = await sb.auth.getUser();
+    if (error || !user) {
+      window.location.href = 'login.html';
+      return false;
+    }
+    usuarioAtual = user;
+    return true;
+  } catch (erro) {
+    console.error('Falha ao validar a sessão:', erro);
     window.location.href = 'login.html';
     return false;
   }
-  usuarioAtual = user;
-  console.log('✅ Logado como:', user.email);
-  return true;
 }
 
-function salvarNotasLocalmente() {
-  const notas = [];
-  notasContainer.querySelectorAll('.nota-card').forEach(card => {
-    notas.push({
-      titulo: card.querySelector('.nota-titulo').value,
-      texto: card.querySelector('.nota-texto').innerHTML,
-      cor: card.querySelector('input[type="color"]').value
-    });
-  });
-  localStorage.setItem('notas_cards', JSON.stringify(notas));
+function salvarNotasLocalmente(marcarPendente = true) {
+  if (!usuarioAtual) return false;
+
+  const notas = [...notasContainer.querySelectorAll('.nota-card')].map((card, ordem) => ({
+    id: card.dataset.noteId,
+    titulo: card.querySelector('.nota-titulo').value,
+    texto: card.querySelector('.nota-texto').innerHTML,
+    cor: card.querySelector('input[type="color"]').value,
+    ordem,
+  }));
+
+  try {
+    localStorage.setItem(chaveUsuario('notas'), JSON.stringify(notas));
+    if (marcarPendente) localStorage.setItem(chaveUsuario('notas_pendentes'), 'true');
+    definirStatusNotas(
+      sincronizacaoDisponivel ? 'Salvando...' : 'Salvo neste dispositivo',
+      sincronizacaoDisponivel ? 'pendente' : 'salvo'
+    );
+    return true;
+  } catch (erro) {
+    console.error('Falha ao salvar notas neste dispositivo:', erro);
+    definirStatusNotas('Falha ao salvar neste dispositivo.', 'erro');
+    return false;
+  }
 }
 
 async function salvarNotasNoSupabase() {
-  if (!usuarioAtual) {
-    console.warn('⚠️ salvarNotasNoSupabase: usuário não logado ainda');
-    return;
-  }
+  if (!usuarioAtual || !sincronizacaoDisponivel) return;
 
-  const cards = [...notasContainer.querySelectorAll('.nota-card')];
-  console.log('📤 Salvando', cards.length, 'nota(s) no Supabase...');
-
-  // 1. Apaga tudo do usuário atual
-  const { error: errDel } = await sb
-    .from('notas')
-    .delete()
-    .eq('user_id', usuarioAtual.id);
-
-  if (errDel) {
-    console.error('❌ Erro ao limpar notas:', errDel);
-    return;
-  }
-
-  // 2. Se não tem nenhuma nota, tá ok — só limpou
-  if (cards.length === 0) {
-    console.log('✅ Nenhuma nota pra salvar');
-    return;
-  }
-
-  // 3. Monta o payload e insere
-  const payload = cards.map((card, i) => ({
+  const payload = [...notasContainer.querySelectorAll('.nota-card')].map((card, ordem) => ({
+    id: card.dataset.noteId,
     user_id: usuarioAtual.id,
     titulo: card.querySelector('.nota-titulo').value,
     texto: card.querySelector('.nota-texto').innerHTML,
     cor: card.querySelector('input[type="color"]').value,
-    ordem: i,
+    ordem,
+    updated_at: new Date().toISOString(),
   }));
+  const idsAtuais = new Set(payload.map((nota) => nota.id));
 
-  const { data, error } = await sb.from('notas').insert(payload).select();
-
-  if (error) {
-    console.error('❌ Erro ao inserir notas:', error);
-    return;
+  if (payload.length > 0) {
+    const { error } = await sb.from('notas').upsert(payload, { onConflict: 'id' });
+    if (error) throw error;
   }
-  console.log('✅ Notas salvas no Supabase:', data);
+
+  const idsExcluidos = [...idsNotasRemotas].filter((id) => !idsAtuais.has(id));
+  if (idsExcluidos.length > 0) {
+    const { error } = await sb
+      .from('notas')
+      .delete()
+      .eq('user_id', usuarioAtual.id)
+      .in('id', idsExcluidos);
+    if (error) throw error;
+  }
+
+  idsNotasRemotas = idsAtuais;
+  try {
+    localStorage.removeItem(chaveUsuario('notas_pendentes'));
+  } catch (erro) {
+    console.warn('Não foi possível limpar o marcador de sincronização:', erro);
+  }
+  definirStatusNotas('Sincronizado', 'salvo');
 }
 
 function salvarNotas() {
-  // 1. cache local (instantâneo)
   salvarNotasLocalmente();
-
-  // 2. debounce pro Supabase (500ms depois de parar de digitar)
   clearTimeout(salvamentoPendente);
   salvamentoPendente = setTimeout(() => {
-    salvarNotasNoSupabase();
+    if (!sincronizacaoDisponivel) return;
+    filaSalvamentos = filaSalvamentos
+      .catch(() => {})
+      .then(salvarNotasNoSupabase)
+      .catch((erro) => {
+        console.error('Falha ao sincronizar notas:', erro);
+        definirStatusNotas('Falha ao sincronizar; dados mantidos neste dispositivo.', 'erro');
+      });
   }, 500);
 }
 
 // ─── CARREGAR ───
 async function carregarNotas() {
-  if (!usuarioAtual) {
-    console.warn('⚠️ carregarNotas: usuário não logado');
-    return;
+  const chaveNotas = chaveUsuario('notas');
+  let cacheExiste = false;
+  try {
+    cacheExiste = localStorage.getItem(chaveNotas) !== null;
+  } catch (erro) {
+    console.error('Falha ao verificar o cache local de notas:', erro);
   }
+  const cacheLocal = lerArrayLocal(chaveNotas);
+  const possuiAlteracoesPendentes = lerFlagLocal(chaveUsuario('notas_pendentes'));
 
-  console.log('📥 Carregando notas do Supabase...');
-  const { data, error } = await sb
-    .from('notas')
-    .select('*')
-    .eq('user_id', usuarioAtual.id)
-    .order('ordem', { ascending: true });
+  try {
+    const { data, error } = await sb
+      .from('notas')
+      .select('id, titulo, texto, cor, ordem')
+      .eq('user_id', usuarioAtual.id)
+      .order('ordem', { ascending: true });
+    if (error) throw error;
 
-  if (error) {
-    console.error('❌ Erro ao carregar do Supabase:', error);
-    // Fallback: carrega do localStorage
-    const locais = JSON.parse(localStorage.getItem('notas_cards') || '[]');
-    locais.forEach(n => adicionarNota(n));
-    return;
+    sincronizacaoDisponivel = true;
+    idsNotasRemotas = new Set(data.map((nota) => nota.id));
+
+    if (possuiAlteracoesPendentes && cacheExiste) {
+      marcarNotasInicializadas();
+      cacheLocal.forEach((nota) => adicionarNota(nota, false));
+      salvarNotas();
+      return;
+    }
+
+    if (data.length > 0) {
+      marcarNotasInicializadas();
+      data.forEach((nota) => adicionarNota(nota, false));
+      salvarNotasLocalmente(false);
+      definirStatusNotas('Sincronizado', 'salvo');
+      return;
+    }
+
+    const cacheLegado = cacheLocal.length > 0 ? [] : lerArrayLocal('notas_cards');
+    const notasLocais = cacheLocal.length > 0 ? cacheLocal : cacheLegado;
+    if (notasLocais.length > 0) {
+      const origem = cacheLocal.length > 0 ? 'deste usuário' : 'antigo deste dispositivo';
+      if (possuiAlteracoesPendentes || confirm(`Foram encontradas notas do armazenamento ${origem}. Deseja importá-las para esta conta?`)) {
+        marcarNotasInicializadas();
+        notasLocais.forEach((nota) => adicionarNota(nota, false));
+        salvarNotas();
+        return;
+      }
+      marcarNotasInicializadas();
+    }
+
+    if (!lerFlagLocal(chaveUsuario('notas_inicializadas'))) {
+      marcarNotasInicializadas();
+      adicionarNota();
+      return;
+    }
+    definirStatusNotas('Nenhuma nota salva.', 'salvo');
+  } catch (erro) {
+    sincronizacaoDisponivel = false;
+    console.error('Falha ao carregar notas do Supabase:', erro);
+    cacheLocal.forEach((nota) => adicionarNota(nota, false));
+    definirStatusNotas('Falha ao carregar do servidor; notas disponíveis neste dispositivo.', 'erro');
   }
-
-  console.log('📥 Recebidas', data.length, 'nota(s) do Supabase');
-
-  if (data.length > 0) {
-    data.forEach(n => adicionarNota({
-      titulo: n.titulo,
-      texto: n.texto,
-      cor: n.cor
-    }));
-    return;
-  }
-
-  // Supabase vazio → migra o que tem local
-  const locais = JSON.parse(localStorage.getItem('notas_cards') || '[]');
-  if (locais.length > 0) {
-    console.log('📦 Migrando notas locais pro Supabase...');
-    locais.forEach(n => adicionarNota(n));
-    await salvarNotasNoSupabase();
-    return;
-  }
-
-  // Nada em lugar nenhum → cria uma vazia
-  adicionarNota();
 }
 
 /* ── RELÓGIO ── */
@@ -162,6 +247,8 @@ btnZen.addEventListener('click', () => {
     CÓPIA DE IMAGEM — estado global
 ══════════════════════════════════════ */
 let imagemSelecionadaGlobal = null;
+const MAX_IMAGE_BYTES = 1024 * 1024;
+const MAX_IMAGE_DATA_URL_LENGTH = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 128;
 
 function selecionarImagemGlobal(img) {
     // Remove seleção anterior
@@ -173,14 +260,17 @@ function selecionarImagemGlobal(img) {
 }
 
 function dataUrlParaBlob(dataUrl) {
-    if (!dataUrl.startsWith('data:')) return null;
-    const [meta, base64] = dataUrl.split(',');
-    if (!base64) return null;
-    const mime = meta.match(/:(.*?);/)?.[1] || 'image/png';
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new Blob([bytes], { type: mime });
+    const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl);
+    if (!match || dataUrl.length > MAX_IMAGE_DATA_URL_LENGTH) return null;
+    try {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return new Blob([bytes], { type: `image/${match[1].toLowerCase()}` });
+    } catch (erro) {
+        console.warn('Data URL de imagem inválida:', erro);
+        return null;
+    }
 }
 
 // Ctrl+C global: se há imagem selecionada, copia ela para o clipboard
@@ -235,6 +325,11 @@ function inserirNoCursor(elemento, node) {
 function criarImagemNota(src) {
     const img = document.createElement('img');
     img.src = src;
+    conectarImagemNota(img);
+    return img;
+}
+
+function conectarImagemNota(img) {
     img.classList.add('nota-imagem');
     img.alt = 'Imagem colada';
     img.title = 'Clique para selecionar · Ctrl+C para copiar';
@@ -244,15 +339,59 @@ function criarImagemNota(src) {
         e.stopPropagation();
         selecionarImagemGlobal(img);
     });
-
-    return img;
 }
 
 function htmlParaTextoExport(html) {
     const temp = document.createElement('div');
-    temp.innerHTML = html || '';
+    temp.innerHTML = sanitizarHtmlNota(html || '');
     temp.querySelectorAll('img').forEach(img => img.replaceWith('[imagem]'));
     return (temp.textContent || '').trim();
+}
+
+function sanitizarHtmlNota(html) {
+    const documento = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    const destino = document.createElement('div');
+
+    function copiarNos(origem, alvo) {
+        [...origem.childNodes].forEach((no) => {
+            if (no.nodeType === Node.TEXT_NODE) {
+                alvo.appendChild(document.createTextNode(no.nodeValue));
+                return;
+            }
+            if (no.nodeType !== Node.ELEMENT_NODE) return;
+
+            const elemento = no;
+            if (elemento.tagName === 'BR') {
+                alvo.appendChild(document.createElement('br'));
+                return;
+            }
+            if (elemento.tagName === 'IMG') {
+                const src = elemento.getAttribute('src') || '';
+                if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(src)
+                    && src.length <= MAX_IMAGE_DATA_URL_LENGTH) {
+                    alvo.appendChild(criarImagemNota(src));
+                }
+                return;
+            }
+
+            if (['B', 'STRONG', 'I', 'EM', 'U', 'S'].includes(elemento.tagName)) {
+                const formatado = document.createElement(elemento.tagName.toLowerCase());
+                alvo.appendChild(formatado);
+                copiarNos(elemento, formatado);
+                return;
+            }
+
+            const bloco = ['DIV', 'P', 'LI'].includes(elemento.tagName);
+            if (bloco && alvo.lastChild && alvo.lastChild.nodeName !== 'BR') {
+                alvo.appendChild(document.createElement('br'));
+            }
+            copiarNos(elemento, alvo);
+            if (bloco && elemento.nextSibling) alvo.appendChild(document.createElement('br'));
+        });
+    }
+
+    copiarNos(documento.body, destino);
+    return destino.innerHTML;
 }
 
 function colarImagemNaNota(e, elemento) {
@@ -260,16 +399,28 @@ function colarImagemNaNota(e, elemento) {
     if (!items) return false;
 
     for (const item of items) {
-        if (!item.type.startsWith('image/')) continue;
+        if (!/^image\/(png|jpeg|gif|webp)$/i.test(item.type)) continue;
 
         e.preventDefault();
         const arquivo = item.getAsFile();
         if (!arquivo) return true;
+        if (arquivo.size > MAX_IMAGE_BYTES) {
+            alert('A imagem deve ter no máximo 1 MB.');
+            return true;
+        }
 
         const reader = new FileReader();
-        reader.onload = (ev) => {
-            inserirNoCursor(elemento, criarImagemNota(ev.target.result));
+        reader.onload = (evento) => {
+            if (typeof evento.target.result !== 'string') {
+                definirStatusNotas('Não foi possível ler a imagem.', 'erro');
+                return;
+            }
+            inserirNoCursor(elemento, criarImagemNota(evento.target.result));
             salvarNotas();
+        };
+        reader.onerror = () => {
+            console.error('Falha ao ler imagem colada:', reader.error);
+            definirStatusNotas('Não foi possível ler a imagem.', 'erro');
         };
         reader.readAsDataURL(arquivo);
         return true;
@@ -277,9 +428,10 @@ function colarImagemNaNota(e, elemento) {
     return false;
 }
 
-function adicionarNota(dados = null) {
+function adicionarNota(dados = null, persistir = true) {
     const card = document.createElement('div');
     card.classList.add('nota-card');
+    card.dataset.noteId = dados?.id || gerarId();
 
     // Header
     const header = document.createElement('div');
@@ -289,6 +441,7 @@ function adicionarNota(dados = null) {
     titulo.type = 'text';
     titulo.classList.add('nota-titulo');
     titulo.placeholder = 'Sem título...';
+    titulo.setAttribute('aria-label', 'Título da nota');
     if (dados) titulo.value = dados.titulo || '';
     titulo.addEventListener('input', salvarNotas);
 
@@ -301,6 +454,7 @@ function adicionarNota(dados = null) {
     const colorPicker = document.createElement('input');
     colorPicker.type = 'color';
     colorPicker.value = dados ? dados.cor : '#58a6ff';
+    colorPicker.setAttribute('aria-label', 'Cor da nota');
     swatch.style.background = colorPicker.value;
     swatch.title = 'Cor do card';
     swatch.appendChild(colorPicker);
@@ -314,6 +468,7 @@ function adicionarNota(dados = null) {
     const btnExcluir = document.createElement('button');
     btnExcluir.className = 'btn btn-ghost btn-icon btn-danger';
     btnExcluir.title = 'Excluir nota';
+    btnExcluir.setAttribute('aria-label', 'Excluir nota');
     btnExcluir.textContent = '✕';
     btnExcluir.addEventListener('click', () => {
         if (confirm('Excluir esta nota?')) { card.remove(); salvarNotas(); }
@@ -322,6 +477,7 @@ function adicionarNota(dados = null) {
     const btnMinimizar = document.createElement('button');
     btnMinimizar.className = 'btn btn-ghost btn-icon';
     btnMinimizar.title = 'Minimizar nota';
+    btnMinimizar.setAttribute('aria-label', 'Minimizar nota');
     btnMinimizar.textContent = '−';
     btnMinimizar.addEventListener('click', () => {
         const minimizado = card.classList.toggle('minimizada');
@@ -336,42 +492,20 @@ function adicionarNota(dados = null) {
     const texto = document.createElement('div');
     texto.classList.add('nota-texto');
     texto.contentEditable = 'true';
+    texto.setAttribute('role', 'textbox');
+    texto.setAttribute('aria-label', 'Conteúdo da nota');
+    texto.setAttribute('aria-multiline', 'true');
     texto.setAttribute('data-placeholder', 'Digite aqui... Ctrl+V cola imagem · clique nela e Ctrl+C copia');
     if (dados?.texto) {
-        texto.innerHTML = dados.texto;
-        // Reconecta o listener de clique em imagens já salvas
-        texto.querySelectorAll('img').forEach(img => {
-            img.title = 'Clique para selecionar · Ctrl+C para copiar';
-            img.draggable = false;
-            img.addEventListener('click', (e) => {
-                e.stopPropagation();
-                selecionarImagemGlobal(img);
-            });
-        });
+        texto.innerHTML = sanitizarHtmlNota(dados.texto);
+        texto.querySelectorAll('img.nota-imagem').forEach(conectarImagemNota);
     }
 
-    texto.addEventListener('keydown', async (e) => {
+    texto.addEventListener('keydown', (e) => {
         if (e.key === 'Tab') {
             e.preventDefault();
             document.execCommand('insertText', false, '\t');
             salvarNotas();
-        }
-        // Ctrl+C para copiar imagem selecionada
-        if ((e.ctrlKey || e.metaKey) && e.key === 'c' && imagemSelecionadaGlobal) {
-            e.preventDefault();
-            const blob = dataUrlParaBlob(imagemSelecionadaGlobal.src);
-            if (!blob) return;
-            if (typeof ClipboardItem === 'undefined') {
-                alert('Seu navegador não suporta cópia de imagem via teclado. Use Chrome ou Edge.');
-                return;
-            }
-            try {
-                await navigator.clipboard.write([
-                    new ClipboardItem({ [blob.type]: blob })
-                ]);
-            } catch (err) {
-                console.warn('Falha ao copiar imagem:', err);
-            }
         }
     });
     texto.addEventListener('paste', (e) => {
@@ -381,6 +515,14 @@ function adicionarNota(dados = null) {
         // Se não for imagem, cola apenas texto plano
         e.preventDefault();
         const textoPlano = e.clipboardData?.getData('text/plain') || '';
+        if (textoPlano) {
+            document.execCommand('insertText', false, textoPlano);
+            if (persistir) salvarNotas();
+        }
+    });
+    texto.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const textoPlano = e.dataTransfer?.getData('text/plain') || '';
         if (textoPlano) {
             document.execCommand('insertText', false, textoPlano);
             salvarNotas();
@@ -428,6 +570,36 @@ function aplicarCorCard(card, cor) {
 ══════════════════════════════════════ */
 let audioCtxAlerta = null;
 
+function formatarTempo(totalSegundos) {
+    const total = Math.max(0, Math.floor(Number(totalSegundos) || 0));
+    const horas = Math.floor(total / 3600);
+    const minutos = Math.floor((total % 3600) / 60);
+    const segundos = total % 60;
+    return `${String(horas).padStart(2, '0')}:${String(minutos).padStart(2, '0')}:${String(segundos).padStart(2, '0')}`;
+}
+
+function segundosDoTempo(valor) {
+    const partes = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(String(valor || ''));
+    if (!partes) return 0;
+    const total = Number(partes[1]) * 3600 + Number(partes[2]) * 60 + Number(partes[3]);
+    return Number.isSafeInteger(total) ? total : 0;
+}
+
+function segundosDaDuracao(valor) {
+    const partes = String(valor || '').trim().split(':');
+    if (partes.length < 1 || partes.length > 3 || partes.some((parte) => !/^\d+$/.test(parte))) return 0;
+    const numeros = partes.map(Number);
+    if (numeros.some((numero) => !Number.isSafeInteger(numero))) return 0;
+    if (numeros.length > 1 && numeros[numeros.length - 1] > 59) return 0;
+    if (numeros.length === 3 && numeros[1] > 59) return 0;
+    const total = numeros.length === 3
+        ? numeros[0] * 3600 + numeros[1] * 60 + numeros[2]
+        : numeros.length === 2
+            ? numeros[0] * 60 + numeros[1]
+            : numeros[0];
+    return Number.isSafeInteger(total) ? total : 0;
+}
+
 function tocarAlertaCronometro() {
     try {
         if (!audioCtxAlerta) {
@@ -469,6 +641,7 @@ function salvarCronometros() {
     container.querySelectorAll('.cronometro').forEach(c => {
         const estado = c._estadoCronometro || {};
         cronometros.push({
+            id: c.dataset.id,
             tipo: c.dataset.tipo,
             nome: c.querySelector('input[type="text"]').value,
             tempo: c.querySelector('.cron-time').innerText,
@@ -479,14 +652,33 @@ function salvarCronometros() {
             segundosSalvos: estado.segundosSalvos || 0,
             fimTimestamp: estado.fimTimestamp || null,
             segundosTotais: estado.segundosTotais || 0,
+            segundosRestantes: estado.segundosRestantes || 0,
         });
     });
-    localStorage.setItem('cronometros', JSON.stringify(cronometros));
+    try {
+        localStorage.setItem(chaveUsuario('cronometros'), JSON.stringify(cronometros));
+    } catch (erro) {
+        console.error('Falha ao salvar cronômetros neste dispositivo:', erro);
+        definirStatusNotas('Falha ao salvar cronômetros neste dispositivo.', 'erro');
+    }
 }
 
 function carregarCronometros() {
-    container.innerHTML = "";
-    const cronometros = JSON.parse(localStorage.getItem('cronometros') || '[]');
+    container.replaceChildren();
+    const chaveCronometros = chaveUsuario('cronometros');
+    let cronometros = lerArrayLocal(chaveCronometros);
+    if (cronometros.length === 0) {
+        const antigos = lerArrayLocal('cronometros');
+        if (antigos.length > 0 && confirm('Foram encontrados cronômetros antigos neste dispositivo. Deseja importá-los para esta conta?')) {
+            cronometros = antigos;
+            try {
+                localStorage.setItem(chaveCronometros, JSON.stringify(antigos));
+            } catch (erro) {
+                console.error('Falha ao importar cronômetros:', erro);
+                definirStatusNotas('Não foi possível importar os cronômetros.', 'erro');
+            }
+        }
+    }
     cronometros.forEach(c => c.tipo === 'normal' ? adicionarCronometroNormal(c) : adicionarCronometroRegressivo(c));
 }
 
@@ -505,6 +697,7 @@ function adicionarCronometroNormal(dados = null) {
     const div = document.createElement("div");
     div.classList.add("cronometro");
     div.dataset.tipo = 'normal';
+    div.dataset.id = dados?.id || gerarId();
 
     const cor = dados?.cor || '#58a6ff';
     div.style.setProperty('--cron-color', cor);
@@ -513,6 +706,7 @@ function adicionarCronometroNormal(dados = null) {
     nomeInput.type = "text";
     nomeInput.classList.add('cron-name');
     nomeInput.placeholder = "Nome do cronômetro";
+    nomeInput.setAttribute('aria-label', 'Nome do cronômetro');
     if (dados) nomeInput.value = dados.nome;
     nomeInput.addEventListener('input', salvarCronometros);
 
@@ -520,16 +714,31 @@ function adicionarCronometroNormal(dados = null) {
     tempo.classList.add("cron-time");
     tempo.innerText = dados ? dados.tempo : "00:00:00";
     tempo.title = "Clique para editar (pausado)";
+    tempo.setAttribute('role', 'button');
+    tempo.setAttribute('tabindex', '0');
+    tempo.setAttribute('aria-label', 'Editar tempo do cronômetro');
     tempo.addEventListener('click', () => {
         if (intervalo) { return; }
         const novoValor = prompt("Edite o tempo (HH:MM:SS):", tempo.innerText);
         if (novoValor !== null) {
-            const partes = novoValor.split(':');
-            if (partes.length === 3 && partes.every(p => !isNaN(p) && p.trim() !== "")) {
-                tempo.innerText = novoValor;
-                segundosSalvos = partes.reduce((acc, t, i) => acc + parseInt(t) * [3600, 60, 1][i], 0);
-                salvarCronometros();
+            const partes = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(novoValor.trim());
+            const segundosNovos = partes
+                ? Number(partes[1]) * 3600 + Number(partes[2]) * 60 + Number(partes[3])
+                : NaN;
+            if (!Number.isSafeInteger(segundosNovos)) {
+                alert('Informe o tempo no formato HH:MM:SS. Minutos e segundos devem estar entre 00 e 59.');
+                return;
             }
+            segundosSalvos = segundosNovos;
+            tempo.innerText = formatarTempo(segundosSalvos);
+            div._estadoCronometro.segundosSalvos = segundosSalvos;
+            salvarCronometros();
+        }
+    });
+    tempo.addEventListener('keydown', (evento) => {
+        if (evento.key === 'Enter' || evento.key === ' ') {
+            evento.preventDefault();
+            tempo.click();
         }
     });
 
@@ -551,6 +760,10 @@ function adicionarCronometroNormal(dados = null) {
     const btnDelete = document.createElement("button");
     btnDelete.className = 'btn btn-danger'; btnDelete.innerHTML = '✕';
     btnDelete.title = "Excluir";
+    btnStart.setAttribute('aria-label', 'Iniciar cronômetro');
+    btnStop.setAttribute('aria-label', 'Pausar cronômetro');
+    btnReset.setAttribute('aria-label', 'Zerar cronômetro');
+    btnDelete.setAttribute('aria-label', 'Excluir cronômetro');
 
     const colorDot = document.createElement('div');
     colorDot.classList.add('cron-color-dot');
@@ -558,6 +771,7 @@ function adicionarCronometroNormal(dados = null) {
     const colorPicker = document.createElement('input');
     colorPicker.type = 'color';
     colorPicker.value = cor;
+    colorPicker.setAttribute('aria-label', 'Cor do cronômetro');
     colorDot.appendChild(colorPicker);
 
     const btnSubir = criarBotaoMovimento(div, '↑', 'Mover cronômetro para cima', container, salvarCronometros);
@@ -573,8 +787,7 @@ function adicionarCronometroNormal(dados = null) {
 
     function atualizar() {
         const diff = Math.floor((Date.now() - inicio) / 1000) + segundosSalvos;
-        const h = Math.floor(diff / 3600), m = Math.floor((diff % 3600) / 60), s = diff % 60;
-        tempo.innerText = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        tempo.innerText = formatarTempo(diff);
     }
 
     function iniciarCronometro() {
@@ -590,6 +803,7 @@ function adicionarCronometroNormal(dados = null) {
     btnStart.addEventListener('click', iniciarCronometro);
     btnStop.addEventListener('click', () => {
         if (intervalo) {
+            atualizar();
             segundosSalvos += Math.floor((Date.now() - inicio) / 1000);
             clearInterval(intervalo); intervalo = null;
             div.classList.remove('running');
@@ -631,6 +845,7 @@ function adicionarCronometroRegressivo(dados = null) {
     const div = document.createElement("div");
     div.classList.add("cronometro");
     div.dataset.tipo = 'regressivo';
+    div.dataset.id = dados?.id || gerarId();
 
     const cor = dados?.cor || '#d29922';
     div.style.setProperty('--cron-color', cor);
@@ -639,6 +854,7 @@ function adicionarCronometroRegressivo(dados = null) {
     nomeInput.type = "text";
     nomeInput.classList.add('cron-name');
     nomeInput.placeholder = "Cronômetro regressivo";
+    nomeInput.setAttribute('aria-label', 'Nome do cronômetro regressivo');
     if (dados) nomeInput.value = dados.nome;
     nomeInput.addEventListener('input', salvarCronometros);
 
@@ -675,6 +891,11 @@ function adicionarCronometroRegressivo(dados = null) {
 
     const btnDelete = document.createElement("button");
     btnDelete.className = 'btn btn-danger'; btnDelete.innerHTML = '✕';
+    btnCountdown.setAttribute('aria-label', 'Iniciar ou continuar cronômetro regressivo');
+    btnStop.setAttribute('aria-label', 'Pausar cronômetro regressivo');
+    btnReset.setAttribute('aria-label', 'Zerar cronômetro regressivo');
+    btnDelete.setAttribute('aria-label', 'Excluir cronômetro regressivo');
+    countdownInput.setAttribute('aria-label', 'Duração do cronômetro regressivo');
 
     const colorDot = document.createElement('div');
     colorDot.classList.add('cron-color-dot');
@@ -682,6 +903,7 @@ function adicionarCronometroRegressivo(dados = null) {
     const colorPicker = document.createElement('input');
     colorPicker.type = 'color';
     colorPicker.value = cor;
+    colorPicker.setAttribute('aria-label', 'Cor do cronômetro regressivo');
     colorDot.appendChild(colorPicker);
 
     countdownRow.append(countdownInput);
@@ -691,15 +913,25 @@ function adicionarCronometroRegressivo(dados = null) {
     div.append(nomeInput, tempo, progressoContainer, countdownRow, controls);
     if (dados) container.appendChild(div); else container.prepend(div);
 
-    let segundosTotais = dados?.segundosTotais || 0, intervalo = null, fim = dados?.fimTimestamp || null;
+    let segundosTotais = dados?.segundosTotais || 0;
+    let intervalo = null;
+    let fim = dados?.fimTimestamp || null;
+    let segundosRestantes = dados?.segundosRestantes
+        ?? (dados?.rodando && fim ? Math.max(0, Math.ceil((fim - Date.now()) / 1000)) : segundosDoTempo(dados?.tempo));
 
-    div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais };
+    div._estadoCronometro = {
+        rodando: false,
+        fimTimestamp: null,
+        segundosTotais,
+        segundosRestantes,
+    };
 
     function atualizarRegressiva() {
         const restanteMs = Math.max(0, fim - Date.now());
         const restSeg = Math.floor(restanteMs / 1000);
-        const h = Math.floor(restSeg / 3600), m = Math.floor((restSeg % 3600) / 60), s = restSeg % 60;
-        tempo.innerText = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '00')}`;
+        segundosRestantes = restSeg;
+        div._estadoCronometro = { rodando: true, fimTimestamp: fim, segundosTotais, segundosRestantes };
+        tempo.innerText = formatarTempo(restSeg);
         if (segundosTotais > 0) {
             const pct = (restanteMs / (segundosTotais * 1000)) * 100;
             progressoBarra.style.width = pct + "%";
@@ -707,7 +939,9 @@ function adicionarCronometroRegressivo(dados = null) {
         }
         if (restanteMs <= 0) {
             clearInterval(intervalo); intervalo = null; div.classList.remove('running');
-            div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais };
+            fim = null;
+            segundosRestantes = 0;
+            div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
             salvarCronometros();
             const nomeCronometro = nomeInput.value.trim() || "Cronômetro regressivo";
             setTimeout(() => {
@@ -722,34 +956,48 @@ function adicionarCronometroRegressivo(dados = null) {
         if (v.length > 4) v = v.replace(/^(\d{2})(\d{2})(\d{0,2}).*/, "$1:$2:$3");
         else if (v.length > 2) v = v.replace(/^(\d{2})(\d{0,2}).*/, "$1:$2");
         e.target.value = v;
+        if (!intervalo) {
+            segundosRestantes = 0;
+            div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
+        }
         salvarCronometros();
     });
 
     btnCountdown.addEventListener('click', () => {
-        const partes = countdownInput.value.split(":").map(Number);
-        let segs = 0;
-        if (partes.length === 3) segs = partes[0] * 3600 + partes[1] * 60 + partes[2];
-        else if (partes.length === 2) segs = partes[0] * 60 + partes[1];
-        else if (partes.length === 1) segs = partes[0];
+        let segs = !intervalo && segundosRestantes > 0 ? segundosRestantes : segundosDaDuracao(countdownInput.value);
         if (segs > 0) {
-            segundosTotais = segs; fim = Date.now() + segs * 1000;
+            if (segundosRestantes === 0) segundosTotais = segs;
+            segundosRestantes = segs;
+            fim = Date.now() + segs * 1000;
             progressoContainer.style.display = "block";
             clearInterval(intervalo);
             intervalo = setInterval(atualizarRegressiva, 100);
             div.classList.add('running');
-            div._estadoCronometro = { rodando: true, fimTimestamp: fim, segundosTotais };
+            div._estadoCronometro = { rodando: true, fimTimestamp: fim, segundosTotais, segundosRestantes };
             salvarCronometros();
+        } else {
+            alert('Informe uma duração maior que zero no formato HH:MM:SS, MM:SS ou segundos.');
         }
     });
     btnStop.addEventListener('click', () => {
-        clearInterval(intervalo); intervalo = null; div.classList.remove('running');
-        div._estadoCronometro = { rodando: false, fimTimestamp: fim, segundosTotais };
+        if (intervalo) {
+            segundosRestantes = Math.max(0, Math.ceil((fim - Date.now()) / 1000));
+            clearInterval(intervalo);
+            intervalo = null;
+        }
+        fim = null;
+        tempo.innerText = formatarTempo(segundosRestantes);
+        div.classList.remove('running');
+        div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
         salvarCronometros();
     });
     btnReset.addEventListener('click', () => {
         clearInterval(intervalo); intervalo = null; tempo.innerText = "00:00:00";
         progressoContainer.style.display = "none"; div.classList.remove('running');
-        div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais: 0 };
+        fim = null;
+        segundosTotais = 0;
+        segundosRestantes = 0;
+        div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
         salvarCronometros();
     });
     btnDelete.addEventListener('click', () => {
@@ -762,8 +1010,23 @@ function adicionarCronometroRegressivo(dados = null) {
         progressoContainer.style.display = "block";
         intervalo = setInterval(atualizarRegressiva, 100);
         div.classList.add('running');
-        div._estadoCronometro = { rodando: true, fimTimestamp: fim, segundosTotais };
+        div._estadoCronometro = { rodando: true, fimTimestamp: fim, segundosTotais, segundosRestantes };
         atualizarRegressiva();
+    } else if (segundosRestantes > 0 && !dados?.rodando) {
+        tempo.innerText = formatarTempo(segundosRestantes);
+        progressoContainer.style.display = "block";
+        const percentual = segundosTotais > 0 ? (segundosRestantes / segundosTotais) * 100 : 0;
+        progressoBarra.style.width = `${percentual}%`;
+        div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
+    } else if (dados?.rodando && dados?.fimTimestamp && dados.fimTimestamp <= Date.now()) {
+        segundosRestantes = 0;
+        tempo.innerText = '00:00:00';
+        div._estadoCronometro = { rodando: false, fimTimestamp: null, segundosTotais, segundosRestantes };
+        setTimeout(() => {
+            salvarCronometros();
+            tocarAlertaCronometro();
+            alert(`⏰ O tempo acabou para: ${nomeInput.value.trim() || "Cronômetro regressivo"}!`);
+        }, 10);
     }
     colorPicker.addEventListener('input', () => {
         colorDot.style.background = colorPicker.value;
@@ -778,14 +1041,27 @@ function adicionarCronometroRegressivo(dados = null) {
 
 /* ── EXPORTAR ── */
 function exportarDados() {
-    const cronometros = JSON.parse(localStorage.getItem('cronometros') || '[]');
-    const notas = JSON.parse(localStorage.getItem('notas_cards') || '[]');
+    const cronometros = lerArrayLocal(chaveUsuario('cronometros'));
+    const notas = lerArrayLocal(chaveUsuario('notas'));
     const dataAtual = new Date().toLocaleString();
+
+    function tempoAtual(c) {
+        if (c.tipo === 'normal' && c.rodando && c.inicioTimestamp) {
+            return formatarTempo(Math.floor((Date.now() - c.inicioTimestamp) / 1000) + (c.segundosSalvos || 0));
+        }
+        if (c.tipo === 'regressivo' && c.rodando && c.fimTimestamp) {
+            return formatarTempo(Math.ceil(Math.max(0, c.fimTimestamp - Date.now()) / 1000));
+        }
+        if (c.tipo === 'regressivo' && c.segundosRestantes > 0) {
+            return formatarTempo(c.segundosRestantes);
+        }
+        return c.tempo || '00:00:00';
+    }
 
     let txt = `BACKUP — WORKSPACE\nExportado em: ${dataAtual}\n${'='.repeat(40)}\n\n`;
     txt += `--- CRONÔMETROS ---\n`;
     if (!cronometros.length) { txt += `Nenhum cronômetro.\n`; }
-    else { cronometros.forEach((c, i) => { txt += `${i+1}. [${c.tipo === 'normal' ? '↑' : '↓'}] ${c.nome || 'Sem nome'}: ${c.tempo}\n`; }); }
+    else { cronometros.forEach((c, i) => { txt += `${i+1}. [${c.tipo === 'normal' ? '↑' : '↓'}] ${c.nome || 'Sem nome'}: ${tempoAtual(c)}\n`; }); }
 
     txt += `\n--- ANOTAÇÕES ---\n`;
     if (!notas.length) { txt += `(Nenhuma nota)\n`; }
@@ -802,21 +1078,33 @@ function exportarDados() {
     const a = document.createElement("a");
     a.href = url; a.download = `workspace_${new Date().toISOString().slice(0, 10)}.txt`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 document.getElementById('btn-exportar').addEventListener('click', exportarDados);
 document.getElementById('btn-limpar-cronometros').addEventListener('click', limparCronometros);
 
 document.getElementById('btn-sair').addEventListener('click', async () => {
-  await sb.auth.signOut();
-  sessionStorage.removeItem('workspace_auth');
-  sessionStorage.removeItem('workspace_user');
-  window.location.href = 'login.html';
+  try {
+    const { error } = await sb.auth.signOut();
+    if (error) throw error;
+    window.location.href = 'login.html';
+  } catch (erro) {
+    console.error('Falha ao encerrar sessão:', erro);
+    definirStatusNotas('Não foi possível encerrar a sessão. Tente novamente.', 'erro');
+  }
 });
 
 window.addEventListener('load', async () => {
-  const ok = await initUsuario();  // ✅ nome certo
+  const ok = await initUsuario();
   if (!ok) return;
-  carregarCronometros();
-  await carregarNotas();
+  try {
+    carregarCronometros();
+    await carregarNotas();
+  } catch (erro) {
+    console.error('Falha ao inicializar o Workspace:', erro);
+    definirStatusNotas('Não foi possível carregar todos os dados.', 'erro');
+  } finally {
+    document.querySelector('.workspace').removeAttribute('inert');
+    document.querySelector('.topbar-right').removeAttribute('inert');
+  }
 });

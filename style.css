@@ -231,6 +231,12 @@ body {
 }
 .cronometro.running .cron-time { color: var(--accent); }
 .cron-time:hover { color: var(--accent); }
+.cron-time:focus-visible,
+.nota-titulo:focus-visible,
+.nota-texto:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 2px;
+}
 
 .cron-controls {
     display: flex;
@@ -351,6 +357,8 @@ body {
     display: inline-block;
     animation: blink 2s ease-in-out infinite;
 }
+.notes-footer p[data-state="pendente"]::before { background: var(--warning); }
+.notes-footer p[data-state="erro"]::before { background: var(--danger); animation: none; }
 @keyframes blink {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.3; }
@@ -478,7 +486,17 @@ body.zen-active .notes-panel { width: 100%; }
 
 /* ── RESPONSIVE ── */
 @media (max-width: 600px) {
+    .topbar {
+        height: auto;
+        min-height: 40px;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 8px;
+    }
+    .topbar-right { flex-wrap: wrap; justify-content: flex-end; }
+    .topbar-left { min-width: max-content; }
     .sidebar { width: 100%; min-width: unset; height: auto; max-height: 40vh; }
     .workspace { flex-direction: column; height: auto; overflow: auto; }
-    .notes-panel { height: auto; min-height: 60vh; }
+    .notes-panel { height: auto; min-height: 60vh; min-width: 0; }
+    .notes-body { min-width: 0; }
 }
