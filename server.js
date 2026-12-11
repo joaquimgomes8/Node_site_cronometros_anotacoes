@@ -2,6 +2,26 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
+// Carrega variáveis de um arquivo .env local (sem instalar nada novo).
+// Em produção (Render), as variáveis já vêm do ambiente e o .env nem existe.
+function loadEnv() {
+  try {
+    const lines = fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split('\n');
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq === -1) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const value = trimmed.slice(eq + 1).trim();
+      if (key && !(key in process.env)) process.env[key] = value;
+    }
+  } catch {
+    // Sem .env — normal em produção, onde as variáveis vêm do ambiente.
+  }
+}
+loadEnv();
+
 const publicFiles = new Map([
   ['/index.html', 'index.html'],
   ['/login.html', 'login.html'],
@@ -36,6 +56,25 @@ function createServer() {
     } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Requisicao invalida');
+      return;
+    }
+
+    // Configuração do Supabase servida em tempo de execução.
+    // A chave chega ao navegador (ela é pública por desenho),
+    // mas nunca mais fica gravada no repositório.
+    if (pathname === '/supabase-config.js') {
+      const url = process.env.SUPABASE_URL || '';
+      const anonKey = process.env.SUPABASE_ANON_KEY || '';
+      if (!url || !anonKey) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Configuracao do Supabase ausente no servidor');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.end('window.__SUPABASE_CONFIG__ = ' + JSON.stringify({ url, anonKey }) + ';');
       return;
     }
 

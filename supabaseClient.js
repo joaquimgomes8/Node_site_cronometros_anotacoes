@@ -1,17 +1,20 @@
 /* ══════════════════════════════════════
     CONFIGURAÇÃO DO SUPABASE
-    Preencha os dois valores abaixo com os
-    dados do seu projeto:
-    Supabase → Settings → API Keys
+    Os valores vêm do servidor (variáveis de
+    ambiente) através de /supabase-config.js,
+    servido antes deste arquivo no HTML.
+    Nunca cole a chave neste arquivo.
 ══════════════════════════════════════ */
 
-const SUPABASE_URL = "https://sxihkatadkfzmffezocl.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InN4aWhrYXRhZGtmem1mZmV6b2NsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAyMzU5OTMsImV4cCI6MjA5NTgxMTk5M30.9fwMoG-eog--14x5uQt663Uc4XX8j1KnmqFKGuRBnks";
+const config = window.__SUPABASE_CONFIG__ || {};
 
-if (SUPABASE_URL.includes("COLE_AQUI") || SUPABASE_ANON_KEY.includes("COLE_AQUI")) {
+const SUPABASE_URL = config.url || "";
+const SUPABASE_ANON_KEY = config.anonKey || "";
+
+if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new Error(
-        "[supabaseClient.js] Você ainda não preencheu SUPABASE_URL e SUPABASE_ANON_KEY. " +
-        "Pegue esses valores em Supabase → Settings → API Keys."
+        "[supabaseClient.js] Configuração do Supabase ausente. " +
+        "Defina SUPABASE_URL e SUPABASE_ANON_KEY nas variáveis de ambiente do servidor."
     );
 }
 

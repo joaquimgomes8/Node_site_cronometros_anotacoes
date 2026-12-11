@@ -27,7 +27,7 @@ Link: https://workspace-joaquim.onrender.com/
 
 01. Certifique-se de ter o Node.js instalado.
 02. Clone o repositório: git clone https://github.com/joaquimgomes8/Node_site_cronometros_anotacoes
-03. Configure a URL e a chave pública `anon` do Supabase em `supabaseClient.js`.
+03. Copie `.env.example` para `.env` e preencha SUPABASE_URL e SUPABASE_ANON_KEY com os dados do seu projeto (Supabase → Settings → API Keys). Em produção, defina as mesmas variáveis no painel do Render.
 04. Execute o SQL de `supabase/migrations/20261202135500_notas_rls.sql` no SQL Editor do projeto Supabase.
 05. Acesse a pasta do projeto e inicie o servidor: `npm start`
 06. Abra o navegador em: http://localhost:4000
