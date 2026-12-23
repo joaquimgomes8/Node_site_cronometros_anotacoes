@@ -346,8 +346,10 @@ btnZen.addEventListener('click', () => {
     CÓPIA DE IMAGEM — estado global
 ══════════════════════════════════════ */
 let imagemSelecionadaGlobal = null;
-const MAX_IMAGE_BYTES = 1024 * 1024;
+const MAX_IMAGE_BYTES = 1024 * 1024; // teto do que fica guardado na nota
 const MAX_IMAGE_DATA_URL_LENGTH = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 128;
+const MAX_IMAGE_INPUT_BYTES = 5 * 1024 * 1024; // teto ao colar (comprime antes de guardar)
+const MAX_IMAGE_DIMENSION = 1280; // maior lado apos comprimir (exibida a no max. 280px)
 
 function selecionarImagemGlobal(img) {
     // Remove seleção anterior
@@ -423,6 +425,8 @@ function inserirNoCursor(elemento, node) {
 
 function criarImagemNota(src) {
     const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
     img.src = src;
     conectarImagemNota(img);
     return img;
@@ -433,6 +437,8 @@ function conectarImagemNota(img) {
     img.alt = 'Imagem colada';
     img.title = 'Clique para selecionar · Ctrl+C para copiar';
     img.draggable = false;
+    img.loading = 'lazy';
+    img.decoding = 'async';
 
     img.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -493,6 +499,54 @@ function sanitizarHtmlNota(html) {
     return destino.innerHTML;
 }
 
+// Reduz a imagem colada antes de guardar: maior lado de 1280px e WebP
+// (JPEG se o navegador nao gerar WebP). GIF fica como esta (animacao).
+// Devolve a menor versao que cabe no teto da nota, a original se ela ja
+// for menor, ou null se nao couber de jeito nenhum.
+function comprimirImagemColada(dataUrl, tipo) {
+    if (tipo === 'image/gif') {
+        return Promise.resolve(dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH ? dataUrl : null);
+    }
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const maiorLado = Math.max(img.naturalWidth, img.naturalHeight);
+                if (!maiorLado) { resolve(dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH ? dataUrl : null); return; }
+                const escalaBase = Math.min(1, MAX_IMAGE_DIMENSION / maiorLado);
+                let menor = null;
+                for (const [fator, qualidade] of [[1, 0.85], [1, 0.7], [0.75, 0.7], [0.5, 0.6]]) {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.max(1, Math.round(img.naturalWidth * escalaBase * fator));
+                    canvas.height = Math.max(1, Math.round(img.naturalHeight * escalaBase * fator));
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    let resultado = canvas.toDataURL('image/webp', qualidade);
+                    if (!resultado.startsWith('data:image/webp')) {
+                        // Sem WebP: JPEG sobre fundo branco (JPEG nao tem transparencia)
+                        ctx.globalCompositeOperation = 'destination-over';
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        resultado = canvas.toDataURL('image/jpeg', qualidade);
+                    }
+                    if (!menor || resultado.length < menor.length) menor = resultado;
+                    if (resultado.length <= MAX_IMAGE_DATA_URL_LENGTH) break;
+                }
+                if (menor && menor.length < dataUrl.length && menor.length <= MAX_IMAGE_DATA_URL_LENGTH) {
+                    resolve(menor);
+                } else {
+                    resolve(dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH ? dataUrl : null);
+                }
+            } catch (erro) {
+                console.warn('Falha ao comprimir imagem colada:', erro);
+                resolve(dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH ? dataUrl : null);
+            }
+        };
+        img.onerror = () => resolve(dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH ? dataUrl : null);
+        img.src = dataUrl;
+    });
+}
+
 function colarImagemNaNota(e, elemento) {
     const items = e.clipboardData?.items;
     if (!items) return false;
@@ -503,18 +557,27 @@ function colarImagemNaNota(e, elemento) {
         e.preventDefault();
         const arquivo = item.getAsFile();
         if (!arquivo) return true;
-        if (arquivo.size > MAX_IMAGE_BYTES) {
-            alert('A imagem deve ter no máximo 1 MB.');
+        if (arquivo.size > MAX_IMAGE_INPUT_BYTES) {
+            alert('A imagem deve ter no máximo 5 MB.');
+            return true;
+        }
+        if (arquivo.type === 'image/gif' && arquivo.size > MAX_IMAGE_BYTES) {
+            alert('GIF deve ter no máximo 1 MB (não é comprimido para manter a animação).');
             return true;
         }
 
         const reader = new FileReader();
-        reader.onload = (evento) => {
+        reader.onload = async (evento) => {
             if (typeof evento.target.result !== 'string') {
                 definirStatusNotas('Não foi possível ler a imagem.', 'erro');
                 return;
             }
-            inserirNoCursor(elemento, criarImagemNota(evento.target.result));
+            const src = await comprimirImagemColada(evento.target.result, arquivo.type);
+            if (!src) {
+                alert('Não foi possível reduzir a imagem para caber na nota.');
+                return;
+            }
+            inserirNoCursor(elemento, criarImagemNota(src));
             salvarNotas(elemento.closest('.nota-card'));
         };
         reader.onerror = () => {
@@ -1245,7 +1308,9 @@ document.getElementById('btn-sair').addEventListener('click', async () => {
   }
 });
 
-window.addEventListener('load', async () => {
+// DOMContentLoaded (nao 'load'): nao espera fontes/favicon/CDN para
+// comecar a validar a sessao e carregar notas e cronometros.
+async function iniciarWorkspace() {
   const ok = await initUsuario();
   if (!ok) return;
   try {
@@ -1258,4 +1323,9 @@ window.addEventListener('load', async () => {
     document.querySelector('.workspace').removeAttribute('inert');
     document.querySelector('.topbar-right').removeAttribute('inert');
   }
-});
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', iniciarWorkspace);
+} else {
+  iniciarWorkspace();
+}

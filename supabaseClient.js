@@ -21,7 +21,7 @@ if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
 if (!window.supabase) {
     throw new Error(
         "[supabaseClient.js] A biblioteca do Supabase não carregou. " +
-        "Confira se o <script src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'></script> " +
+        "Confira se o <script src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0'></script> " +
         "está incluído ANTES deste arquivo no HTML."
     );
 }

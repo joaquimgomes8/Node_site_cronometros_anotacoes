@@ -176,6 +176,9 @@ body {
 /* ── CRONÔMETRO CARD ── */
 .cronometro {
     flex: 0 0 auto;
+    /* fora da tela: navegador pula layout/pintura do card */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -370,6 +373,9 @@ body {
 
 /* ── NOTA CARD ── */
 .nota-card {
+    /* fora da tela: navegador pula layout/pintura do card */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 140px;
     background: var(--bg-panel);
     border: 1px solid var(--border);
     border-radius: var(--radius);
