@@ -42,3 +42,31 @@ test('responde HEAD sem corpo', async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), '');
 });
+
+test('healthz responde ok sem cache', async () => {
+  const response = await fetch(`${baseUrl}/healthz`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'ok');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('arquivo estatico tem ETag e responde 304 na revalidacao', async () => {
+  const primeira = await fetch(`${baseUrl}/script.js`);
+  assert.equal(primeira.status, 200);
+  const etag = primeira.headers.get('etag');
+  assert.ok(etag, 'ETag presente');
+  assert.match(primeira.headers.get('cache-control'), /max-age=60/);
+  const corpo = await primeira.text();
+  assert.equal(Number(primeira.headers.get('content-length')), Buffer.byteLength(corpo));
+
+  const segunda = await fetch(`${baseUrl}/script.js`, { headers: { 'If-None-Match': etag } });
+  assert.equal(segunda.status, 304);
+  assert.equal(await segunda.text(), '');
+});
+
+test('HTML revalida sempre (no-cache) mas com ETag', async () => {
+  const response = await fetch(`${baseUrl}/login.html`);
+  assert.equal(response.headers.get('cache-control'), 'no-cache');
+  assert.ok(response.headers.get('etag'));
+  await response.text();
+});

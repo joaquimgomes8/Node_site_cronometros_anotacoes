@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 // Carrega variáveis de um arquivo .env local (sem instalar nada novo).
 // Em produção (Render), as variáveis já vêm do ambiente e o .env nem existe.
@@ -39,6 +40,37 @@ const contentTypes = {
   '.ico': 'image/x-icon',
 };
 
+// HTML sempre revalida (deploy novo aparece na hora, resposta 304 e leve);
+// JS/CSS podem ficar 1 min no navegador; favicon, 1 dia.
+const cacheControlPorExtensao = {
+  '.html': 'no-cache',
+  '.js': 'public, max-age=60, stale-while-revalidate=3600',
+  '.css': 'public, max-age=60, stale-while-revalidate=3600',
+  '.ico': 'public, max-age=86400',
+};
+
+// Arquivos publicos sao poucos e pequenos (~100 KB no total) e so mudam
+// em deploy (processo novo): ficam em memoria, sem ler o disco a cada
+// requisicao. O ETag permite responder 304 sem reenviar o arquivo.
+const arquivosEmMemoria = new Map();
+for (const fileName of new Set(publicFiles.values())) {
+  try {
+    const data = fs.readFileSync(path.join(__dirname, fileName));
+    const etag = '"' + crypto.createHash('sha256').update(data).digest('hex').slice(0, 16) + '"';
+    arquivosEmMemoria.set(fileName, { data, etag });
+  } catch {
+    // Arquivo ausente: a rota responde 404, como antes.
+  }
+}
+
+function etagConfere(ifNoneMatch, etag) {
+  if (!ifNoneMatch) return false;
+  return ifNoneMatch.split(',').some((valor) => {
+    const limpo = valor.trim().replace(/^W\//, '');
+    return limpo === etag || limpo === '*';
+  });
+}
+
 function createServer() {
   return http.createServer((req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -56,6 +88,17 @@ function createServer() {
     } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Requisicao invalida');
+      return;
+    }
+
+    // Health check leve (Render): nao le arquivo nem toca no Supabase.
+    if (pathname === '/healthz') {
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Length': 2,
+      });
+      res.end(req.method === 'HEAD' ? undefined : 'ok');
       return;
     }
 
@@ -86,20 +129,29 @@ function createServer() {
       return;
     }
 
-    const filePath = path.join(__dirname, fileName);
-    fs.readFile(filePath, (error, data) => {
-      if (error) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Arquivo nao encontrado');
-        return;
-      }
+    const arquivo = arquivosEmMemoria.get(fileName);
+    if (!arquivo) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Arquivo nao encontrado');
+      return;
+    }
 
-      res.writeHead(200, {
-        'Content-Type': contentTypes[path.extname(filePath)] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
-      });
-      res.end(req.method === 'HEAD' ? undefined : data);
-    });
+    const extensao = path.extname(fileName);
+    const headers = {
+      'Content-Type': contentTypes[extensao] || 'application/octet-stream',
+      'Cache-Control': cacheControlPorExtensao[extensao] || 'no-cache',
+      ETag: arquivo.etag,
+    };
+
+    if (etagConfere(req.headers['if-none-match'], arquivo.etag)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
+    headers['Content-Length'] = arquivo.data.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : arquivo.data);
   });
 }
 
