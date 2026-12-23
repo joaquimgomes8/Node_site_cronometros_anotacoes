@@ -299,8 +299,12 @@ body {
 }
 .progresso-barra {
     height: 100%;
+    width: 100%;
     background: var(--success);
     border-radius: 2px;
+    /* progresso via transform: scaleX (compositor), sem layout a cada tick */
+    transform: scaleX(0);
+    transform-origin: left;
     transition: background 0.5s;
 }
 
